@@ -1,0 +1,174 @@
+# ndarray — 一个照 NumPy 做的 float64 数组库。
+#
+# 分两层: 形状、广播、校验、打印这些在 Vela 里 (本文件), 大循环在 C 里
+# (c/ndarray.c)。C 那边只认 record 的字段名 data / shape, 不认类型字面量。
+#
+# 值的表示:
+#   type Array = ( data: List(Float), shape: List(Int) )
+#   - data: 行优先的扁平缓冲, 长度 = 各维的乘积
+#   - shape: 每一维的长度; 空表 = 0 维 (标量)
+#
+# 和 NumPy 对齐的行为:
+#   - 逐元素运算从右往左对齐形状, 缺的维当 1, 1 可以撑到对方那一维
+#   - 整体归约返回标量 (Float / Int), 带 axis 的返回降一维的数组
+#   - argmax / argmin 返回索引; 带 axis 的版本索引存在 Float 数据里 (本库
+#     只有 float64 一种 dtype, 索引也走同一个通道)
+#   - 除以零给 inf/nan, 不抛错
+#
+# 和 NumPy 有意不同的:
+#   - 没有视图: 切片、转置都复制, 因为值不可变, 共享缓冲没有收益
+#   - 没有 dtype 系统, 只有 float64
+#   - 形状不合法时是诊断 (Vela 的 assert), 不是 Python 的异常
+
+type Array = ( data: List(Float), shape: List(Int) )
+
+import std.string (join)
+
+# ---- C 内核声明 (名字和 c/ndarray.c 里的符号一一对应) ----
+
+nd_add(a: Array, b: Array) -> Array = extern "pkg:native" "vela_nd_add"
+nd_sub(a: Array, b: Array) -> Array = extern "pkg:native" "vela_nd_sub"
+nd_mul(a: Array, b: Array) -> Array = extern "pkg:native" "vela_nd_mul"
+nd_div(a: Array, b: Array) -> Array = extern "pkg:native" "vela_nd_div"
+nd_neg(a: Array) -> Array = extern "pkg:native" "vela_nd_neg"
+nd_abs(a: Array) -> Array = extern "pkg:native" "vela_nd_abs"
+nd_sqrt(a: Array) -> Array = extern "pkg:native" "vela_nd_sqrt"
+nd_exp(a: Array) -> Array = extern "pkg:native" "vela_nd_exp"
+nd_log(a: Array) -> Array = extern "pkg:native" "vela_nd_log"
+nd_transpose(a: Array) -> Array = extern "pkg:native" "vela_nd_transpose"
+nd_slice(a: Array, axis: Int, start: Int, stop: Int) -> Array =
+  extern "pkg:native" "vela_nd_slice"
+nd_sum(a: Array) -> Float = extern "pkg:native" "vela_nd_sum"
+nd_mean(a: Array) -> Float = extern "pkg:native" "vela_nd_mean"
+nd_max(a: Array) -> Float = extern "pkg:native" "vela_nd_max"
+nd_min(a: Array) -> Float = extern "pkg:native" "vela_nd_min"
+nd_argmax(a: Array) -> Int = extern "pkg:native" "vela_nd_argmax"
+nd_argmin(a: Array) -> Int = extern "pkg:native" "vela_nd_argmin"
+nd_sum_axis(a: Array, axis: Int) -> Array = extern "pkg:native" "vela_nd_sum_axis"
+nd_mean_axis(a: Array, axis: Int) -> Array = extern "pkg:native" "vela_nd_mean_axis"
+nd_max_axis(a: Array, axis: Int) -> Array = extern "pkg:native" "vela_nd_max_axis"
+nd_min_axis(a: Array, axis: Int) -> Array = extern "pkg:native" "vela_nd_min_axis"
+nd_argmax_axis(a: Array, axis: Int) -> Array =
+  extern "pkg:native" "vela_nd_argmax_axis"
+nd_argmin_axis(a: Array, axis: Int) -> Array =
+  extern "pkg:native" "vela_nd_argmin_axis"
+nd_matmul(a: Array, b: Array) -> Array = extern "pkg:native" "vela_nd_matmul"
+nd_dot(a: Array, b: Array) -> Float = extern "pkg:native" "vela_nd_dot"
+
+# ---- 形状工具 ----
+
+prod(xs: List(Int)) -> Int = for x in xs, acc = 1 => acc * x
+
+shape(a: Array) -> List(Int) = a.shape
+
+ndim(a: Array) -> Int = length(a.shape)
+
+size(a: Array) -> Int = prod(a.shape)
+
+# ---- 构造 ----
+
+full(shape: List(Int), v: Float) -> Array =
+  n = prod(shape)
+  ( data: for i in [0..n - 1] => v, shape: shape )
+
+zeros(shape: List(Int)) -> Array = full(shape, 0.0)
+
+ones(shape: List(Int)) -> Array = full(shape, 1.0)
+
+eye(n: Int) -> Array =
+  ( data: for i in [0..n * n - 1] => if i / n == i % n then 1.0 else 0.0,
+    shape: [n, n] )
+
+arange(n: Int) -> Array =
+  ( data: for i in [0..n - 1] => float_of_int(i), shape: [n] )
+
+array(xs: List(Float)) -> Array =
+  ( data: xs, shape: [length(xs)] )
+
+# ---- 形状变换 ----
+
+reshape(a: Array, shape: List(Int)) -> Array =
+  assert(prod(shape) == length(a.data), "ndarray.reshape: size mismatch")
+  ( data: a.data, shape: shape )
+
+flatten(a: Array) -> Array = ( data: a.data, shape: [length(a.data)] )
+
+transpose(a: Array) -> Array = nd_transpose(a)
+
+slice(a: Array, axis: Int, start: Int, stop: Int) -> Array =
+  nd_slice(a, axis, start, stop)
+
+# 按下标取一个元素。idx 的维数必须和数组的秩一样。
+get(a: Array, idx: List(Int)) -> Float =
+  assert(length(idx) == length(a.shape), "ndarray.get: rank mismatch")
+  off = for i in [0..length(idx) - 1], acc = 0 => acc * a.shape[i] + idx[i]
+  a.data[off]
+
+# ---- 逐元素运算 (带广播) ----
+
+add(a: Record, b: Record) -> Array = nd_add(a, b)
+add(a: Record, s: Float) -> Array = nd_add(a, full(a.shape, s))
+add(s: Float, a: Record) -> Array = nd_add(full(a.shape, s), a)
+
+sub(a: Record, b: Record) -> Array = nd_sub(a, b)
+sub(a: Record, s: Float) -> Array = nd_sub(a, full(a.shape, s))
+sub(s: Float, a: Record) -> Array = nd_sub(full(a.shape, s), a)
+
+mul(a: Record, b: Record) -> Array = nd_mul(a, b)
+mul(a: Record, s: Float) -> Array = nd_mul(a, full(a.shape, s))
+mul(s: Float, a: Record) -> Array = nd_mul(full(a.shape, s), a)
+
+div(a: Record, b: Record) -> Array = nd_div(a, b)
+div(a: Record, s: Float) -> Array = nd_div(a, full(a.shape, s))
+div(s: Float, a: Record) -> Array = nd_div(full(a.shape, s), a)
+
+neg(a: Array) -> Array = nd_neg(a)
+abs(a: Array) -> Array = nd_abs(a)
+sqrt(a: Array) -> Array = nd_sqrt(a)
+exp(a: Array) -> Array = nd_exp(a)
+log(a: Array) -> Array = nd_log(a)
+
+# ---- 归约 ----
+
+sum(a: Array) -> Float = nd_sum(a)
+mean(a: Array) -> Float = nd_mean(a)
+max(a: Array) -> Float = nd_max(a)
+min(a: Array) -> Float = nd_min(a)
+argmax(a: Array) -> Int = nd_argmax(a)
+argmin(a: Array) -> Int = nd_argmin(a)
+
+sum_axis(a: Array, axis: Int) -> Array = nd_sum_axis(a, axis)
+mean_axis(a: Array, axis: Int) -> Array = nd_mean_axis(a, axis)
+max_axis(a: Array, axis: Int) -> Array = nd_max_axis(a, axis)
+min_axis(a: Array, axis: Int) -> Array = nd_min_axis(a, axis)
+argmax_axis(a: Array, axis: Int) -> Array = nd_argmax_axis(a, axis)
+argmin_axis(a: Array, axis: Int) -> Array = nd_argmin_axis(a, axis)
+
+# ---- 线性代数 ----
+
+matmul(a: Array, b: Array) -> Array = nd_matmul(a, b)
+dot(a: Array, b: Array) -> Float = nd_dot(a, b)
+
+# ---- 打印 ----
+
+# 一行: "1.0  2.0  3.0"
+row_str(vals: List(Float)) -> Str = join(for x in vals => Str(x), "  ")
+
+# 一维: [1.0  2.0  3.0]; 二维: 一行一行, 等高; 更高维给形状和数据。
+to_str(a: Array) -> Str =
+  n = length(a.shape)
+  if n == 1 then "[" + row_str(a.data) + "]"
+  else if n == 2 then
+    cols = a.shape[1]
+    rows = a.shape[0]
+    body = for r in [0..rows - 1] =>
+      row_str(for c in [0..cols - 1] => a.data[r * cols + c])
+    "[" + join(body, "\n ") + "]"
+  else Str(a)
+
+export shape, ndim, size, full, zeros, ones, eye, arange, array
+export reshape, flatten, transpose, slice, get
+export add, sub, mul, div, neg, abs, sqrt, exp, log
+export sum, mean, max, min, argmax, argmin
+export sum_axis, mean_axis, max_axis, min_axis, argmax_axis, argmin_axis
+export matmul, dot, to_str

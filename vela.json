@@ -1,6 +1,6 @@
 {
   "name": "github.com/mrxie1109/vela-ndarray",
-  "version": "0.2.2",
+  "version": "0.2.0",
   "entry": "src/ndarray.vela",
   "description": "generic ndarrays: broadcasting, reductions, matmul"
 }

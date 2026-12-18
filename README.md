@@ -31,7 +31,7 @@ type Array('T) = ( data: List('T), shape: List(Int) )
   "version": "0.1.0",
   "entry": "main.vela",
   "dependencies": {
-    "github.com/mrxie1109/vela-ndarray": { "tag": "^0.2.2" }
+    "github.com/mrxie1109/vela-ndarray": { "tag": "^0.2.0" }
   }
 }
 ```

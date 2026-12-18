@@ -4,7 +4,7 @@
 # (c/ndarray.c)。C 那边只认 record 的字段名 data / shape, 不认类型字面量。
 #
 # 值的表示:
-#   type Array = ( data: List(Float), shape: List(Int) )
+#   type Array('T) = ( data: List('T), shape: List(Int) )
 #   - data: 行优先的扁平缓冲, 长度 = 各维的乘积
 #   - shape: 每一维的长度; 空表 = 0 维 (标量)
 #
@@ -20,130 +20,138 @@
 #   - 没有 dtype 系统, 只有 float64
 #   - 形状不合法时是诊断 (Vela 的 assert), 不是 Python 的异常
 
-# 浮点数组：data 是行优先的扁平数据，shape 是每一维的长度；shape 为空表示标量。
+# 泛型数组：data 是行优先的扁平数据，shape 是每一维的长度；'T 是元素类型；shape 为空表示标量。
 # ====================
-type Array = ( data: List(Float), shape: List(Int) )
+# 'T -- 元素类型。
+type Array('T) = ( data: List('T), shape: List(Int) )
 
 import std.string (join)
 
 # ---- C 内核声明 (名字和 c/ndarray.c 里的符号一一对应) ----
-nd_add(a: Array, b: Array) -> Array = extern "pkg:native" "vela_nd_add"
-nd_sub(a: Array, b: Array) -> Array = extern "pkg:native" "vela_nd_sub"
-nd_mul(a: Array, b: Array) -> Array = extern "pkg:native" "vela_nd_mul"
-nd_div(a: Array, b: Array) -> Array = extern "pkg:native" "vela_nd_div"
-nd_neg(a: Array) -> Array = extern "pkg:native" "vela_nd_neg"
-nd_abs(a: Array) -> Array = extern "pkg:native" "vela_nd_abs"
-nd_sqrt(a: Array) -> Array = extern "pkg:native" "vela_nd_sqrt"
-nd_exp(a: Array) -> Array = extern "pkg:native" "vela_nd_exp"
-nd_log(a: Array) -> Array = extern "pkg:native" "vela_nd_log"
-nd_transpose(a: Array) -> Array = extern "pkg:native" "vela_nd_transpose"
-nd_slice(a: Array, axis: Int, start: Int, stop: Int) -> Array =
+nd_add(a: Array(Float), b: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_add"
+nd_sub(a: Array(Float), b: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_sub"
+nd_mul(a: Array(Float), b: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_mul"
+nd_div(a: Array(Float), b: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_div"
+nd_neg(a: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_neg"
+nd_abs(a: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_abs"
+nd_sqrt(a: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_sqrt"
+nd_exp(a: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_exp"
+nd_log(a: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_log"
+nd_transpose(a: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_transpose"
+nd_slice(a: Array(Float), axis: Int, start: Int, stop: Int) -> Array(Float) =
   extern "pkg:native" "vela_nd_slice"
-nd_sum(a: Array) -> Float = extern "pkg:native" "vela_nd_sum"
-nd_mean(a: Array) -> Float = extern "pkg:native" "vela_nd_mean"
-nd_max(a: Array) -> Float = extern "pkg:native" "vela_nd_max"
-nd_min(a: Array) -> Float = extern "pkg:native" "vela_nd_min"
-nd_argmax(a: Array) -> Int = extern "pkg:native" "vela_nd_argmax"
-nd_argmin(a: Array) -> Int = extern "pkg:native" "vela_nd_argmin"
-nd_sum_axis(a: Array, axis: Int) -> Array = extern "pkg:native" "vela_nd_sum_axis"
-nd_mean_axis(a: Array, axis: Int) -> Array = extern "pkg:native" "vela_nd_mean_axis"
-nd_max_axis(a: Array, axis: Int) -> Array = extern "pkg:native" "vela_nd_max_axis"
-nd_min_axis(a: Array, axis: Int) -> Array = extern "pkg:native" "vela_nd_min_axis"
-nd_argmax_axis(a: Array, axis: Int) -> Array =
+nd_sum(a: Array(Float)) -> Float = extern "pkg:native" "vela_nd_sum"
+nd_mean(a: Array(Float)) -> Float = extern "pkg:native" "vela_nd_mean"
+nd_max(a: Array(Float)) -> Float = extern "pkg:native" "vela_nd_max"
+nd_min(a: Array(Float)) -> Float = extern "pkg:native" "vela_nd_min"
+nd_argmax(a: Array(Float)) -> Int = extern "pkg:native" "vela_nd_argmax"
+nd_argmin(a: Array(Float)) -> Int = extern "pkg:native" "vela_nd_argmin"
+nd_sum_axis(a: Array(Float), axis: Int) -> Array(Float) = extern "pkg:native" "vela_nd_sum_axis"
+nd_mean_axis(a: Array(Float), axis: Int) -> Array(Float) = extern "pkg:native" "vela_nd_mean_axis"
+nd_max_axis(a: Array(Float), axis: Int) -> Array(Float) = extern "pkg:native" "vela_nd_max_axis"
+nd_min_axis(a: Array(Float), axis: Int) -> Array(Float) = extern "pkg:native" "vela_nd_min_axis"
+nd_argmax_axis(a: Array(Float), axis: Int) -> Array(Float) =
   extern "pkg:native" "vela_nd_argmax_axis"
-nd_argmin_axis(a: Array, axis: Int) -> Array =
+nd_argmin_axis(a: Array(Float), axis: Int) -> Array(Float) =
   extern "pkg:native" "vela_nd_argmin_axis"
-nd_matmul(a: Array, b: Array) -> Array = extern "pkg:native" "vela_nd_matmul"
-nd_dot(a: Array, b: Array) -> Float = extern "pkg:native" "vela_nd_dot"
+nd_matmul(a: Array(Float), b: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_matmul"
+nd_dot(a: Array(Float), b: Array(Float)) -> Float = extern "pkg:native" "vela_nd_dot"
 
 # ---- 形状工具 ----
 prod(xs: List(Int)) -> Int = for x in xs, acc = 1 => acc * x
 
 # 返回数组各维长度组成的列表。
 # ====================
-# a: Array -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # return: List(Int) -- 形状列表；不复制底层数据
-shape(a: Array) -> List(Int) = a.shape
+shape(a: Array('T)) -> List(Int) = a.shape
 
 # 返回数组的维数（秩）。
 # ====================
-# a: Array -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # return: Int -- shape 的长度
-ndim(a: Array) -> Int = length(a.shape)
+ndim(a: Array('T)) -> Int = length(a.shape)
 
 # 返回数组中元素的总数，即各维长度的乘积。
 # ====================
-# a: Array -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # return: Int -- 元素总数
-size(a: Array) -> Int = prod(a.shape)
+size(a: Array('T)) -> Int = prod(a.shape)
 
 # ---- 构造 ----
 
 # 按给定形状创建数组，所有元素都初始化为 v。
 # ====================
+# 'T -- 元素类型。
 # shape: List(Int) -- 目标形状（各维非负长度）
-# v: Float -- 填充值
-# return: Array -- 填充后的数组
-full(shape: List(Int), v: Float) -> Array =
+# v: 'T -- 填充值
+# return: Array('T) -- 填充后的数组
+full(shape: List(Int), v: 'T) -> Array('T) =
   n = prod(shape)
   ( data: for i in [0..n - 1] => v, shape: shape )
 
 # 创建指定形状的全零数组。
 # ====================
 # shape: List(Int) -- 目标形状
-# return: Array -- 全 0.0 数组
-zeros(shape: List(Int)) -> Array = full(shape, 0.0)
+# return: Array(Float) -- 全 0.0 数组
+zeros(shape: List(Int)) -> Array(Float) = full(shape, 0.0)
 
 # 创建指定形状的全一数组。
 # ====================
 # shape: List(Int) -- 目标形状
-# return: Array -- 全 1.0 数组
-ones(shape: List(Int)) -> Array = full(shape, 1.0)
+# return: Array(Float) -- 全 1.0 数组
+ones(shape: List(Int)) -> Array(Float) = full(shape, 1.0)
 
 # 创建 n×n 单位矩阵。
 # ====================
 # n: Int -- 矩阵边长
-# return: Array -- 对角线为 1.0、其余为 0.0 的二维数组
-eye(n: Int) -> Array =
+# return: Array(Float) -- 对角线为 1.0、其余为 0.0 的二维数组
+eye(n: Int) -> Array(Float) =
   ( data: for i in [0..n * n - 1] => if i / n == i % n then 1.0 else 0.0,
     shape: [n, n] )
 
 # 创建一维递增数组 [0.0, 1.0, ..., (n-1).0]。
 # ====================
 # n: Int -- 元素个数；小于等于 0 时为空数组
-# return: Array -- 形状为 [n] 的数组
-arange(n: Int) -> Array =
+# return: Array(Float) -- 形状为 [n] 的数组
+arange(n: Int) -> Array(Float) =
   ( data: for i in [0..n - 1] => float_of_int(i), shape: [n] )
 
 # 把一维浮点列表包装成一维数组。
 # ====================
-# xs: List(Float) -- 数据列表
-# return: Array -- data 为 xs、shape 为 [length(xs)] 的数组
-array(xs: List(Float)) -> Array =
+# 'T -- 元素类型。
+# xs: List('T) -- 数据列表
+# return: Array('T) -- data 为 xs、shape 为 [length(xs)] 的数组
+array(xs: List('T)) -> Array('T) =
   ( data: xs, shape: [length(xs)] )
 
 # ---- 形状变换 ----
 
 # 把数组改成新形状，要求新旧元素总数一致；不复制底层数据，但调用方看到的是新数组值。
 # ====================
-# a: Array -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # shape: List(Int) -- 新形状
-# return: Array -- 重排后的数组；元素总数不一致时触发断言失败
-reshape(a: Array, shape: List(Int)) -> Array =
+# return: Array('T) -- 重排后的数组；元素总数不一致时触发断言失败
+reshape(a: Array('T), shape: List(Int)) -> Array('T) =
   assert(prod(shape) == length(a.data), "ndarray.reshape: size mismatch")
   ( data: a.data, shape: shape )
 
 # 把任意数组展平成一维数组。
 # ====================
-# a: Array -- 输入数组
-# return: Array -- data 相同、shape 为 [length(data)] 的数组
-flatten(a: Array) -> Array = ( data: a.data, shape: [length(a.data)] )
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
+# return: Array('T) -- data 相同、shape 为 [length(data)] 的数组
+flatten(a: Array('T)) -> Array('T) = ( data: a.data, shape: [length(a.data)] )
 
 # 复制数组并反转各维顺序（二维数组即转置）。
 # ====================
-# a: Array -- 输入数组
-# return: Array -- 转置后的新数组
-transpose(a: Array) -> Array = nd_transpose(a)
+# a: Array(Float) -- 输入数组
+# return: Array(Float) -- 转置后的新数组
+transpose(a: Array(Float)) -> Array(Float) = nd_transpose(a)
 
 # 沿指定轴复制切片 [start, stop)。
 # ====================
@@ -157,10 +165,11 @@ slice(a: Array, axis: Int, start: Int, stop: Int) -> Array =
 
 # 按多维下标取出一个元素。
 # ====================
-# a: Array -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # idx: List(Int) -- 每一维的下标；长度必须等于数组秩
-# return: Float -- 指定位置的元素；下标长度不符或越界会触发诊断
-get(a: Array, idx: List(Int)) -> Float =
+# return: 'T -- 指定位置的元素；下标长度不符或越界会触发诊断
+get(a: Array('T), idx: List(Int)) -> 'T =
   assert(length(idx) == length(a.shape), "ndarray.get: rank mismatch")
   off = for i in [0..length(idx) - 1], acc = 0 => acc * a.shape[i] + idx[i]
   a.data[off]
@@ -169,201 +178,202 @@ get(a: Array, idx: List(Int)) -> Float =
 
 # 两个数组逐元素相加，支持从右向左对齐的广播；形状不能广播时由 C 内核报错。
 # ====================
-# a: Array -- 左数组
-# b: Array -- 右数组
-# return: Array -- 相加结果
-add(a: Array, b: Array) -> Array = nd_add(a, b)
+# a: Array(Float) -- 左数组
+# b: Array(Float) -- 右数组
+# return: Array(Float) -- 相加结果
+add(a: Array(Float), b: Array(Float)) -> Array(Float) = nd_add(a, b)
 # 数组加标量：把标量广播到数组形状后逐元素相加。
 # ====================
-# a: Array -- 数组
+# a: Array(Float) -- 数组
 # s: Float -- 标量
-# return: Array -- 结果数组
-add(a: Array, s: Float) -> Array = nd_add(a, full(a.shape, s))
+# return: Array(Float) -- 结果数组
+add(a: Array(Float), s: Float) -> Array(Float) = nd_add(a, full(a.shape, s))
 # 标量加数组：把标量广播到数组形状后逐元素相加。
 # ====================
 # s: Float -- 标量
-# a: Array -- 数组
-# return: Array -- 结果数组
-add(s: Float, a: Array) -> Array = nd_add(full(a.shape, s), a)
+# a: Array(Float) -- 数组
+# return: Array(Float) -- 结果数组
+add(s: Float, a: Array(Float)) -> Array(Float) = nd_add(full(a.shape, s), a)
 
 # 两个数组逐元素相减，支持从右向左对齐的广播；形状不能广播时由 C 内核报错。
 # ====================
-# a: Array -- 被减数组
-# b: Array -- 减数数组
-# return: Array -- 相减结果
-sub(a: Array, b: Array) -> Array = nd_sub(a, b)
+# a: Array(Float) -- 被减数组
+# b: Array(Float) -- 减数数组
+# return: Array(Float) -- 相减结果
+sub(a: Array(Float), b: Array(Float)) -> Array(Float) = nd_sub(a, b)
 # 数组减标量：把标量广播到数组形状后逐元素相减。
 # ====================
-# a: Array -- 数组
+# a: Array(Float) -- 数组
 # s: Float -- 标量减数
-# return: Array -- 结果数组
-sub(a: Array, s: Float) -> Array = nd_sub(a, full(a.shape, s))
+# return: Array(Float) -- 结果数组
+sub(a: Array(Float), s: Float) -> Array(Float) = nd_sub(a, full(a.shape, s))
 # 标量减数组：把标量广播到数组形状后逐元素相减。
 # ====================
 # s: Float -- 标量被减数
-# a: Array -- 数组减数
-# return: Array -- 结果数组
-sub(s: Float, a: Array) -> Array = nd_sub(full(a.shape, s), a)
+# a: Array(Float) -- 数组减数
+# return: Array(Float) -- 结果数组
+sub(s: Float, a: Array(Float)) -> Array(Float) = nd_sub(full(a.shape, s), a)
 
 # 两个数组逐元素相乘，支持从右向左对齐的广播；形状不能广播时由 C 内核报错。
 # ====================
-# a: Array -- 左数组
-# b: Array -- 右数组
-# return: Array -- 乘积数组
-mul(a: Array, b: Array) -> Array = nd_mul(a, b)
+# a: Array(Float) -- 左数组
+# b: Array(Float) -- 右数组
+# return: Array(Float) -- 乘积数组
+mul(a: Array(Float), b: Array(Float)) -> Array(Float) = nd_mul(a, b)
 # 数组乘标量：把标量广播到数组形状后逐元素相乘。
 # ====================
-# a: Array -- 数组
+# a: Array(Float) -- 数组
 # s: Float -- 标量
-# return: Array -- 结果数组
-mul(a: Array, s: Float) -> Array = nd_mul(a, full(a.shape, s))
+# return: Array(Float) -- 结果数组
+mul(a: Array(Float), s: Float) -> Array(Float) = nd_mul(a, full(a.shape, s))
 # 标量乘数组：把标量广播到数组形状后逐元素相乘。
 # ====================
 # s: Float -- 标量
-# a: Array -- 数组
-# return: Array -- 结果数组
-mul(s: Float, a: Array) -> Array = nd_mul(full(a.shape, s), a)
+# a: Array(Float) -- 数组
+# return: Array(Float) -- 结果数组
+mul(s: Float, a: Array(Float)) -> Array(Float) = nd_mul(full(a.shape, s), a)
 
 # 两个数组逐元素相除，支持从右向左对齐的广播；除以零按 IEEE 754 得到 inf 或 nan。
 # ====================
-# a: Array -- 被除数组
-# b: Array -- 除数数组
-# return: Array -- 相除结果
-div(a: Array, b: Array) -> Array = nd_div(a, b)
+# a: Array(Float) -- 被除数组
+# b: Array(Float) -- 除数数组
+# return: Array(Float) -- 相除结果
+div(a: Array(Float), b: Array(Float)) -> Array(Float) = nd_div(a, b)
 # 数组除以标量；除数为零时按 IEEE 754 得到 inf 或 nan。
 # ====================
-# a: Array -- 数组
+# a: Array(Float) -- 数组
 # s: Float -- 标量除数
-# return: Array -- 结果数组
-div(a: Array, s: Float) -> Array = nd_div(a, full(a.shape, s))
+# return: Array(Float) -- 结果数组
+div(a: Array(Float), s: Float) -> Array(Float) = nd_div(a, full(a.shape, s))
 # 标量除以数组；除数为零时按 IEEE 754 得到 inf 或 nan。
 # ====================
 # s: Float -- 标量被除数
-# a: Array -- 数组除数
-# return: Array -- 结果数组
-div(s: Float, a: Array) -> Array = nd_div(full(a.shape, s), a)
+# a: Array(Float) -- 数组除数
+# return: Array(Float) -- 结果数组
+div(s: Float, a: Array(Float)) -> Array(Float) = nd_div(full(a.shape, s), a)
 
 # 逐元素取相反数。
 # ====================
-# a: Array -- 输入数组
-# return: Array -- 结果数组
-neg(a: Array) -> Array = nd_neg(a)
+# a: Array(Float) -- 输入数组
+# return: Array(Float) -- 结果数组
+neg(a: Array(Float)) -> Array(Float) = nd_neg(a)
 # 逐元素取绝对值。
 # ====================
-# a: Array -- 输入数组
-# return: Array -- 结果数组
-abs(a: Array) -> Array = nd_abs(a)
+# a: Array(Float) -- 输入数组
+# return: Array(Float) -- 结果数组
+abs(a: Array(Float)) -> Array(Float) = nd_abs(a)
 # 逐元素求平方根；负数按 IEEE 754 产生 nan。
 # ====================
-# a: Array -- 输入数组
-# return: Array -- 结果数组
-sqrt(a: Array) -> Array = nd_sqrt(a)
+# a: Array(Float) -- 输入数组
+# return: Array(Float) -- 结果数组
+sqrt(a: Array(Float)) -> Array(Float) = nd_sqrt(a)
 # 逐元素求自然指数。
 # ====================
-# a: Array -- 输入数组
-# return: Array -- 结果数组
-exp(a: Array) -> Array = nd_exp(a)
+# a: Array(Float) -- 输入数组
+# return: Array(Float) -- 结果数组
+exp(a: Array(Float)) -> Array(Float) = nd_exp(a)
 # 逐元素求自然对数；非正数按 IEEE 754 产生 -inf 或 nan。
 # ====================
-# a: Array -- 输入数组
-# return: Array -- 结果数组
-log(a: Array) -> Array = nd_log(a)
+# a: Array(Float) -- 输入数组
+# return: Array(Float) -- 结果数组
+log(a: Array(Float)) -> Array(Float) = nd_log(a)
 
 # ---- 归约 ----
 
 # 对全部元素求和，返回标量。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # return: Float -- 元素总和
-sum(a: Array) -> Float = nd_sum(a)
+sum(a: Array(Float)) -> Float = nd_sum(a)
 # 对全部元素求算术平均，返回标量。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # return: Float -- 平均值
-mean(a: Array) -> Float = nd_mean(a)
+mean(a: Array(Float)) -> Float = nd_mean(a)
 # 返回全部元素的最大值。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # return: Float -- 最大值；并列时返回该值
-max(a: Array) -> Float = nd_max(a)
+max(a: Array(Float)) -> Float = nd_max(a)
 # 返回全部元素的最小值。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # return: Float -- 最小值；并列时返回该值
-min(a: Array) -> Float = nd_min(a)
+min(a: Array(Float)) -> Float = nd_min(a)
 # 返回扁平数据中最大值的下标；并列时取最靠前的下标。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # return: Int -- 最大值下标
-argmax(a: Array) -> Int = nd_argmax(a)
+argmax(a: Array(Float)) -> Int = nd_argmax(a)
 # 返回扁平数据中最小值的下标；并列时取最靠前的下标。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # return: Int -- 最小值下标
-argmin(a: Array) -> Int = nd_argmin(a)
+argmin(a: Array(Float)) -> Int = nd_argmin(a)
 
 # 沿指定轴求和，结果的秩比输入少一维。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array -- 归约后的数组；轴越界或空轴归约会报错
-sum_axis(a: Array, axis: Int) -> Array = nd_sum_axis(a, axis)
+# return: Array(Float) -- 归约后的数组；轴越界或空轴归约会报错
+sum_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_sum_axis(a, axis)
 # 沿指定轴求平均，结果的秩比输入少一维。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array -- 归约后的数组；轴越界或空轴归约会报错
-mean_axis(a: Array, axis: Int) -> Array = nd_mean_axis(a, axis)
+# return: Array(Float) -- 归约后的数组；轴越界或空轴归约会报错
+mean_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_mean_axis(a, axis)
 # 沿指定轴求最大值，结果的秩比输入少一维。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array -- 归约后的数组；轴越界或空轴归约会报错
-max_axis(a: Array, axis: Int) -> Array = nd_max_axis(a, axis)
+# return: Array(Float) -- 归约后的数组；轴越界或空轴归约会报错
+max_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_max_axis(a, axis)
 # 沿指定轴求最小值，结果的秩比输入少一维。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array -- 归约后的数组；轴越界或空轴归约会报错
-min_axis(a: Array, axis: Int) -> Array = nd_min_axis(a, axis)
+# return: Array(Float) -- 归约后的数组；轴越界或空轴归约会报错
+min_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_min_axis(a, axis)
 # 沿指定轴求最大值下标，结果的秩比输入少一维；下标以 Float 存放，并列时取最靠前的下标。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array -- 下标结果数组；轴越界或空轴归约会报错
-argmax_axis(a: Array, axis: Int) -> Array = nd_argmax_axis(a, axis)
+# return: Array(Float) -- 下标结果数组；轴越界或空轴归约会报错
+argmax_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_argmax_axis(a, axis)
 # 沿指定轴求最小值下标，结果的秩比输入少一维；下标以 Float 存放，并列时取最靠前的下标。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array -- 下标结果数组；轴越界或空轴归约会报错
-argmin_axis(a: Array, axis: Int) -> Array = nd_argmin_axis(a, axis)
+# return: Array(Float) -- 下标结果数组；轴越界或空轴归约会报错
+argmin_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_argmin_axis(a, axis)
 
 # ---- 线性代数 ----
 
 # 二维矩阵乘法。
 # ====================
-# a: Array -- 左矩阵，形状 [m, k]
-# b: Array -- 右矩阵，形状 [k, n]
-# return: Array -- 形状 [m, n] 的结果矩阵；输入必须都是二维且内维一致
-matmul(a: Array, b: Array) -> Array = nd_matmul(a, b)
+# a: Array(Float) -- 左矩阵，形状 [m, k]
+# b: Array(Float) -- 右矩阵，形状 [k, n]
+# return: Array(Float) -- 形状 [m, n] 的结果矩阵；输入必须都是二维且内维一致
+matmul(a: Array(Float), b: Array(Float)) -> Array(Float) = nd_matmul(a, b)
 # 两个一维向量的点积。
 # ====================
-# a: Array -- 一维向量
-# b: Array -- 一维向量，长度必须相同
+# a: Array(Float) -- 一维向量
+# b: Array(Float) -- 一维向量，长度必须相同
 # return: Float -- 点积结果
-dot(a: Array, b: Array) -> Float = nd_dot(a, b)
+dot(a: Array(Float), b: Array(Float)) -> Float = nd_dot(a, b)
 
 # ---- 打印 ----
 
 # 一行: "1.0  2.0  3.0"
-row_str(vals: List(Float)) -> Str = join(for x in vals => Str(x), "  ")
+row_str(vals: List('T)) -> Str = join(for x in vals => Str(x), "  ")
 
 # 把数组格式化成可读字符串：一维写 `[v0  v1 ...]`，二维按行输出并用换行连接；其他维返回记录的默认字符串表示。
 # ====================
-# a: Array -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # return: Str -- 格式化文本
-to_str(a: Array) -> Str =
+to_str(a: Array('T)) -> Str =
   n = length(a.shape)
   if n == 1 then "[" + row_str(a.data) + "]"
   else if n == 2 then

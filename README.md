@@ -8,12 +8,12 @@
 ## 一个数组长什么样
 
 ```vela
-type Array = ( data: List(Float), shape: List(Int) )
+type Array('T) = ( data: List('T), shape: List(Int) )
 ```
 
-- `data` —— 行优先的扁平 `List(Float)`，长度等于 `shape` 各维之积
+- `'T` —— 元素类型；`data` 是行优先的扁平 `List('T)`，长度等于 `shape` 各维之积
 - `shape` —— 每一维的长度；空列表表示标量数组
-- 只有 float64 一种元素类型；没有视图，切片、转置都返回新的数组
+- 类型定义本身是泛型的：`array` / `full` / `reshape` / `flatten` / `get` 等结构操作保留 `'T`；C 数值内核目前只支持 `Float`，所以 `add` / `sum` / `matmul` 等运算要求 `Array(Float)`。没有视图，切片、转置都返回新的数组
 
 语义对着 NumPy 里最常用的那部分做：从右往左对齐的广播、从 0 起算（可为负）的
 `axis`、`argmax` / `argmin` 并列取第一个、除以零给 `inf` / `nan`。形状不合法的

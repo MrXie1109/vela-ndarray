@@ -169,79 +169,79 @@ get(a: Array, idx: List(Int)) -> Float =
 
 # 两个数组逐元素相加，支持从右向左对齐的广播；形状不能广播时由 C 内核报错。
 # ====================
-# a: Record -- 左数组
-# b: Record -- 右数组
+# a: Array -- 左数组
+# b: Array -- 右数组
 # return: Array -- 相加结果
-add(a: Record, b: Record) -> Array = nd_add(a, b)
+add(a: Array, b: Array) -> Array = nd_add(a, b)
 # 数组加标量：把标量广播到数组形状后逐元素相加。
 # ====================
-# a: Record -- 数组
+# a: Array -- 数组
 # s: Float -- 标量
 # return: Array -- 结果数组
-add(a: Record, s: Float) -> Array = nd_add(a, full(a.shape, s))
+add(a: Array, s: Float) -> Array = nd_add(a, full(a.shape, s))
 # 标量加数组：把标量广播到数组形状后逐元素相加。
 # ====================
 # s: Float -- 标量
-# a: Record -- 数组
+# a: Array -- 数组
 # return: Array -- 结果数组
-add(s: Float, a: Record) -> Array = nd_add(full(a.shape, s), a)
+add(s: Float, a: Array) -> Array = nd_add(full(a.shape, s), a)
 
 # 两个数组逐元素相减，支持从右向左对齐的广播；形状不能广播时由 C 内核报错。
 # ====================
-# a: Record -- 被减数组
-# b: Record -- 减数数组
+# a: Array -- 被减数组
+# b: Array -- 减数数组
 # return: Array -- 相减结果
-sub(a: Record, b: Record) -> Array = nd_sub(a, b)
+sub(a: Array, b: Array) -> Array = nd_sub(a, b)
 # 数组减标量：把标量广播到数组形状后逐元素相减。
 # ====================
-# a: Record -- 数组
+# a: Array -- 数组
 # s: Float -- 标量减数
 # return: Array -- 结果数组
-sub(a: Record, s: Float) -> Array = nd_sub(a, full(a.shape, s))
+sub(a: Array, s: Float) -> Array = nd_sub(a, full(a.shape, s))
 # 标量减数组：把标量广播到数组形状后逐元素相减。
 # ====================
 # s: Float -- 标量被减数
-# a: Record -- 数组减数
+# a: Array -- 数组减数
 # return: Array -- 结果数组
-sub(s: Float, a: Record) -> Array = nd_sub(full(a.shape, s), a)
+sub(s: Float, a: Array) -> Array = nd_sub(full(a.shape, s), a)
 
 # 两个数组逐元素相乘，支持从右向左对齐的广播；形状不能广播时由 C 内核报错。
 # ====================
-# a: Record -- 左数组
-# b: Record -- 右数组
+# a: Array -- 左数组
+# b: Array -- 右数组
 # return: Array -- 乘积数组
-mul(a: Record, b: Record) -> Array = nd_mul(a, b)
+mul(a: Array, b: Array) -> Array = nd_mul(a, b)
 # 数组乘标量：把标量广播到数组形状后逐元素相乘。
 # ====================
-# a: Record -- 数组
+# a: Array -- 数组
 # s: Float -- 标量
 # return: Array -- 结果数组
-mul(a: Record, s: Float) -> Array = nd_mul(a, full(a.shape, s))
+mul(a: Array, s: Float) -> Array = nd_mul(a, full(a.shape, s))
 # 标量乘数组：把标量广播到数组形状后逐元素相乘。
 # ====================
 # s: Float -- 标量
-# a: Record -- 数组
+# a: Array -- 数组
 # return: Array -- 结果数组
-mul(s: Float, a: Record) -> Array = nd_mul(full(a.shape, s), a)
+mul(s: Float, a: Array) -> Array = nd_mul(full(a.shape, s), a)
 
 # 两个数组逐元素相除，支持从右向左对齐的广播；除以零按 IEEE 754 得到 inf 或 nan。
 # ====================
-# a: Record -- 被除数组
-# b: Record -- 除数数组
+# a: Array -- 被除数组
+# b: Array -- 除数数组
 # return: Array -- 相除结果
-div(a: Record, b: Record) -> Array = nd_div(a, b)
+div(a: Array, b: Array) -> Array = nd_div(a, b)
 # 数组除以标量；除数为零时按 IEEE 754 得到 inf 或 nan。
 # ====================
-# a: Record -- 数组
+# a: Array -- 数组
 # s: Float -- 标量除数
 # return: Array -- 结果数组
-div(a: Record, s: Float) -> Array = nd_div(a, full(a.shape, s))
+div(a: Array, s: Float) -> Array = nd_div(a, full(a.shape, s))
 # 标量除以数组；除数为零时按 IEEE 754 得到 inf 或 nan。
 # ====================
 # s: Float -- 标量被除数
-# a: Record -- 数组除数
+# a: Array -- 数组除数
 # return: Array -- 结果数组
-div(s: Float, a: Record) -> Array = nd_div(full(a.shape, s), a)
+div(s: Float, a: Array) -> Array = nd_div(full(a.shape, s), a)
 
 # 逐元素取相反数。
 # ====================

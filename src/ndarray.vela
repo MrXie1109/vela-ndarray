@@ -1,4 +1,4 @@
-# ndarray — 一个照 NumPy 做的 float64 数组库。
+# ndarray — 一个照 NumPy 做的泛型数组库。
 #
 # 分两层: 形状、广播、校验、打印这些在 Vela 里 (本文件), 大循环在 C 里
 # (c/ndarray.c)。C 那边只认 record 的字段名 data / shape, 不认类型字面量。
@@ -17,7 +17,7 @@
 #
 # 和 NumPy 有意不同的:
 #   - 没有视图: 切片、转置都复制, 因为值不可变, 共享缓冲没有收益
-#   - 类型层是泛型 Array('T); 数值内核目前只支持 float64
+#   - 类型层是泛型 Array('T); 算术与归约同样泛型 (元素需支持对应运算符)
 #   - 形状不合法时是诊断 (Vela 的 assert), 不是 Python 的异常
 
 # 泛型数组：data 是行优先的扁平数据，shape 是每一维的长度；'T 是元素类型；shape 为空表示标量。
@@ -26,6 +26,7 @@
 type Array('T) = ( data: List('T), shape: List(Int) )
 
 import std.string (join)
+import std.math
 
 # ---- C 内核声明 (名字和 c/ndarray.c 里的符号一一对应) ----
 nd_add(a: Array(Float), b: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_add"
@@ -57,8 +58,110 @@ nd_argmin_axis(a: Array(Float), axis: Int) -> Array(Float) =
 nd_matmul(a: Array(Float), b: Array(Float)) -> Array(Float) = extern "pkg:native" "vela_nd_matmul"
 nd_dot(a: Array(Float), b: Array(Float)) -> Float = extern "pkg:native" "vela_nd_dot"
 
-# ---- 形状工具 ----
+# ---- 内部辅助 ----
+
 prod(xs: List(Int)) -> Int = for x in xs, acc = 1 => acc * x
+
+strides(shape: List(Int)) -> List(Int) =
+  n = length(shape)
+  for i in [0..n - 1] => prod(for j in [i + 1..n - 1] => shape[j])
+
+bcast_dim(x: Int, y: Int) -> Int =
+  assert(x == y || x == 1 || y == 1, "ndarray: shapes are not broadcastable")
+  if x == 1 then y else x
+
+bcast_at(a: List(Int), b: List(Int), i: Int, n: Int, na: Int, nb: Int) -> Int =
+  ia = i - (n - na)
+  ib = i - (n - nb)
+  da = if ia >= 0 then a[ia] else 1
+  db = if ib >= 0 then b[ib] else 1
+  bcast_dim(da, db)
+
+bcast_shape(a: List(Int), b: List(Int)) -> List(Int) =
+  na = length(a)
+  nb = length(b)
+  n = if na > nb then na else nb
+  for i in [0..n - 1] => bcast_at(a, b, i, n, na, nb)
+
+bcast_offset(flat: Int, in_shape: List(Int), out_shape: List(Int), out_str: List(Int), in_str: List(Int)) -> Int =
+  shift = length(out_shape) - length(in_shape)
+  for k in [0..length(in_shape) - 1], acc = 0 =>
+    acc + (if in_shape[k] == 1 then 0 else ((flat / out_str[k + shift]) % out_shape[k + shift]) * in_str[k])
+
+norm_axis(axis: Int, rank: Int) -> Int =
+  a = if axis < 0 then axis + rank else axis
+  assert(a >= 0 && a < rank, "ndarray: axis out of range")
+  a
+
+axis_out_shape(shape: List(Int), axis: Int) -> List(Int) =
+  r = length(shape)
+  for i in [0..r - 2] => if i < axis then shape[i] else shape[i + 1]
+
+axis_coord(flat: Int, out_shape: List(Int), out_str: List(Int), k: Int, axis: Int) -> Int =
+  if k == axis then 0
+  else
+    oi = if k < axis then k else k - 1
+    ((flat / out_str[oi]) % out_shape[oi])
+
+axis_base(flat: Int, out_shape: List(Int), out_str: List(Int), in_shape: List(Int), in_str: List(Int), axis: Int) -> Int =
+  for k in [0..length(in_shape) - 1], acc = 0 =>
+    acc + axis_coord(flat, out_shape, out_str, k, axis) * in_str[k]
+
+axis_sum(data: List('T), base: Int, stride: Int, count: Int) -> 'T =
+  assert(count > 0, "ndarray: cannot reduce along an empty axis")
+  for k in [1..count - 1], acc = data[base] => acc + data[base + k * stride]
+
+axis_max(data: List('T), base: Int, stride: Int, count: Int) -> 'T =
+  assert(count > 0, "ndarray: cannot reduce along an empty axis")
+  for k in [1..count - 1], acc = data[base] =>
+    if data[base + k * stride] > acc then data[base + k * stride] else acc
+
+axis_min(data: List('T), base: Int, stride: Int, count: Int) -> 'T =
+  assert(count > 0, "ndarray: cannot reduce along an empty axis")
+  for k in [1..count - 1], acc = data[base] =>
+    if data[base + k * stride] < acc then data[base + k * stride] else acc
+
+argmax_rec(data: List('T), base: Int, stride: Int, count: Int, k: Int, best: Int, best_v: 'T) -> Int =
+  if k >= count then best
+  else
+    v = data[base + k * stride]
+    if v > best_v then argmax_rec(data, base, stride, count, k + 1, k, v)
+    else argmax_rec(data, base, stride, count, k + 1, best, best_v)
+
+argmin_rec(data: List('T), base: Int, stride: Int, count: Int, k: Int, best: Int, best_v: 'T) -> Int =
+  if k >= count then best
+  else
+    v = data[base + k * stride]
+    if v < best_v then argmin_rec(data, base, stride, count, k + 1, k, v)
+    else argmin_rec(data, base, stride, count, k + 1, best, best_v)
+
+axis_argmax(data: List('T), base: Int, stride: Int, count: Int) -> Int =
+  assert(count > 0, "ndarray: cannot reduce along an empty axis")
+  argmax_rec(data, base, stride, count, 1, 0, data[base])
+
+axis_argmin(data: List('T), base: Int, stride: Int, count: Int) -> Int =
+  assert(count > 0, "ndarray: cannot reduce along an empty axis")
+  argmin_rec(data, base, stride, count, 1, 0, data[base])
+
+dot_rec(a: List('T), b: List('T), n: Int, i: Int, acc: 'T) -> 'T =
+  if i >= n then acc else dot_rec(a, b, n, i + 1, acc + a[i] * b[i])
+
+matmul_cell(a: Array('T), b: Array('T), k: Int, n: Int, idx: Int) -> 'T =
+  r = idx / n
+  c = idx % n
+  assert(k > 0, "ndarray: matmul inner dimension is empty")
+  for t in [1..k - 1], acc = a.data[r * k] * b.data[c] =>
+    acc + a.data[r * k + t] * b.data[t * n + c]
+
+transpose_offset(i: Int, r: Int, out_shape: List(Int), out_str: List(Int), in_str: List(Int)) -> Int =
+  for k in [0..r - 1], acc = 0 =>
+    acc + ((i / out_str[r - 1 - k]) % out_shape[r - 1 - k]) * in_str[k]
+
+slice_offset(i: Int, r: Int, out_shape: List(Int), out_str: List(Int), in_str: List(Int), ax: Int, start: Int) -> Int =
+  for k in [0..r - 1], acc = 0 =>
+    acc + (if k == ax then ((i / out_str[k]) % out_shape[k]) + start else ((i / out_str[k]) % out_shape[k])) * in_str[k]
+
+# ---- 形状工具 ----
 
 # 返回数组各维长度组成的列表。
 # ====================
@@ -120,7 +223,7 @@ eye(n: Int) -> Array(Float) =
 arange(n: Int) -> Array(Float) =
   ( data: for i in [0..n - 1] => float_of_int(i), shape: [n] )
 
-# 把一维浮点列表包装成一维数组。
+# 把一维列表包装成一维数组。
 # ====================
 # 'T -- 元素类型。
 # xs: List('T) -- 数据列表
@@ -130,7 +233,7 @@ array(xs: List('T)) -> Array('T) =
 
 # ---- 形状变换 ----
 
-# 把数组改成新形状，要求新旧元素总数一致；不复制底层数据，但调用方看到的是新数组值。
+# 把数组改成新形状，要求新旧元素总数一致。
 # ====================
 # 'T -- 元素类型。
 # a: Array('T) -- 输入数组
@@ -149,19 +252,37 @@ flatten(a: Array('T)) -> Array('T) = ( data: a.data, shape: [length(a.data)] )
 
 # 复制数组并反转各维顺序（二维数组即转置）。
 # ====================
-# a: Array(Float) -- 输入数组
-# return: Array(Float) -- 转置后的新数组
-transpose(a: Array(Float)) -> Array(Float) = nd_transpose(a)
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
+# return: Array('T) -- 转置后的新数组
+transpose(a: Array('T)) -> Array('T) =
+  r = length(a.shape)
+  out_shape = for i in [0..r - 1] => a.shape[r - 1 - i]
+  out_str = strides(out_shape)
+  in_str = strides(a.shape)
+  n = length(a.data)
+  ( data: for i in [0..n - 1] => a.data[transpose_offset(i, r, out_shape, out_str, in_str)],
+    shape: out_shape )
 
 # 沿指定轴复制切片 [start, stop)。
 # ====================
-# a: Array(Float) -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # axis: Int -- 轴下标，可为负（-1 为最后一维）
 # start: Int -- 起始下标（包含）
 # stop: Int -- 结束下标（不包含）
-# return: Array(Float) -- 切片后的新数组；轴越界、范围越界或空轴切片会报错
-slice(a: Array(Float), axis: Int, start: Int, stop: Int) -> Array(Float) =
-  nd_slice(a, axis, start, stop)
+# return: Array('T) -- 切片后的新数组；轴越界、范围越界或空轴切片会报错
+slice(a: Array('T), axis: Int, start: Int, stop: Int) -> Array('T) =
+  r = length(a.shape)
+  ax = norm_axis(axis, r)
+  dim = a.shape[ax]
+  assert(start >= 0 && stop <= dim && start <= stop, "ndarray: slice out of range")
+  out_shape = for i in [0..r - 1] => if i == ax then stop - start else a.shape[i]
+  out_str = strides(out_shape)
+  in_str = strides(a.shape)
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => a.data[slice_offset(i, r, out_shape, out_str, in_str, ax, start)],
+    shape: out_shape )
 
 # 按多维下标取出一个元素。
 # ====================
@@ -176,196 +297,341 @@ get(a: Array('T), idx: List(Int)) -> 'T =
 
 # ---- 逐元素运算 (带广播) ----
 
-# 两个数组逐元素相加，支持从右向左对齐的广播；形状不能广播时由 C 内核报错。
+# 两个数组逐元素相加，支持从右向左对齐的广播；形状不能广播时报错。
 # ====================
-# a: Array(Float) -- 左数组
-# b: Array(Float) -- 右数组
-# return: Array(Float) -- 相加结果
-add(a: Array(Float), b: Array(Float)) -> Array(Float) = nd_add(a, b)
-# 数组加标量：把标量广播到数组形状后逐元素相加。
-# ====================
-# a: Array(Float) -- 数组
-# s: Float -- 标量
-# return: Array(Float) -- 结果数组
-add(a: Array(Float), s: Float) -> Array(Float) = nd_add(a, full(a.shape, s))
-# 标量加数组：把标量广播到数组形状后逐元素相加。
-# ====================
-# s: Float -- 标量
-# a: Array(Float) -- 数组
-# return: Array(Float) -- 结果数组
-add(s: Float, a: Array(Float)) -> Array(Float) = nd_add(full(a.shape, s), a)
+# 'T -- 元素类型。
+# a: Array('T) -- 左数组
+# b: Array('T) -- 右数组
+# return: Array('T) -- 相加结果
+add(a: Array('T), b: Array('T)) -> Array('T) =
+  out_shape = bcast_shape(a.shape, b.shape)
+  out_str = strides(out_shape)
+  a_str = strides(a.shape)
+  b_str = strides(b.shape)
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => a.data[bcast_offset(i, a.shape, out_shape, out_str, a_str)] + b.data[bcast_offset(i, b.shape, out_shape, out_str, b_str)],
+    shape: out_shape )
 
-# 两个数组逐元素相减，支持从右向左对齐的广播；形状不能广播时由 C 内核报错。
+# 数组加标量。
 # ====================
-# a: Array(Float) -- 被减数组
-# b: Array(Float) -- 减数数组
-# return: Array(Float) -- 相减结果
-sub(a: Array(Float), b: Array(Float)) -> Array(Float) = nd_sub(a, b)
-# 数组减标量：把标量广播到数组形状后逐元素相减。
-# ====================
-# a: Array(Float) -- 数组
-# s: Float -- 标量减数
-# return: Array(Float) -- 结果数组
-sub(a: Array(Float), s: Float) -> Array(Float) = nd_sub(a, full(a.shape, s))
-# 标量减数组：把标量广播到数组形状后逐元素相减。
-# ====================
-# s: Float -- 标量被减数
-# a: Array(Float) -- 数组减数
-# return: Array(Float) -- 结果数组
-sub(s: Float, a: Array(Float)) -> Array(Float) = nd_sub(full(a.shape, s), a)
+# 'T -- 元素类型。
+# a: Array('T) -- 数组
+# s: Any -- 标量
+# return: Array('T) -- 结果数组
+add(a: Array('T), s: Any) -> Array('T) = ( data: for x in a.data => x + s, shape: a.shape )
 
-# 两个数组逐元素相乘，支持从右向左对齐的广播；形状不能广播时由 C 内核报错。
+# 标量加数组。
 # ====================
-# a: Array(Float) -- 左数组
-# b: Array(Float) -- 右数组
-# return: Array(Float) -- 乘积数组
-mul(a: Array(Float), b: Array(Float)) -> Array(Float) = nd_mul(a, b)
-# 数组乘标量：把标量广播到数组形状后逐元素相乘。
-# ====================
-# a: Array(Float) -- 数组
-# s: Float -- 标量
-# return: Array(Float) -- 结果数组
-mul(a: Array(Float), s: Float) -> Array(Float) = nd_mul(a, full(a.shape, s))
-# 标量乘数组：把标量广播到数组形状后逐元素相乘。
-# ====================
-# s: Float -- 标量
-# a: Array(Float) -- 数组
-# return: Array(Float) -- 结果数组
-mul(s: Float, a: Array(Float)) -> Array(Float) = nd_mul(full(a.shape, s), a)
+# 'T -- 元素类型。
+# s: Any -- 标量
+# a: Array('T) -- 数组
+# return: Array('T) -- 结果数组
+add(s: Any, a: Array('T)) -> Array('T) = ( data: for x in a.data => s + x, shape: a.shape )
 
-# 两个数组逐元素相除，支持从右向左对齐的广播；除以零按 IEEE 754 得到 inf 或 nan。
+# 两个数组逐元素相减，支持从右向左对齐的广播；形状不能广播时报错。
 # ====================
-# a: Array(Float) -- 被除数组
-# b: Array(Float) -- 除数数组
-# return: Array(Float) -- 相除结果
-div(a: Array(Float), b: Array(Float)) -> Array(Float) = nd_div(a, b)
-# 数组除以标量；除数为零时按 IEEE 754 得到 inf 或 nan。
+# 'T -- 元素类型。
+# a: Array('T) -- 被减数组
+# b: Array('T) -- 减数数组
+# return: Array('T) -- 相减结果
+sub(a: Array('T), b: Array('T)) -> Array('T) =
+  out_shape = bcast_shape(a.shape, b.shape)
+  out_str = strides(out_shape)
+  a_str = strides(a.shape)
+  b_str = strides(b.shape)
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => a.data[bcast_offset(i, a.shape, out_shape, out_str, a_str)] - b.data[bcast_offset(i, b.shape, out_shape, out_str, b_str)],
+    shape: out_shape )
+
+# 数组减标量。
 # ====================
-# a: Array(Float) -- 数组
-# s: Float -- 标量除数
-# return: Array(Float) -- 结果数组
-div(a: Array(Float), s: Float) -> Array(Float) = nd_div(a, full(a.shape, s))
-# 标量除以数组；除数为零时按 IEEE 754 得到 inf 或 nan。
+# 'T -- 元素类型。
+# a: Array('T) -- 数组
+# s: Any -- 标量减数
+# return: Array('T) -- 结果数组
+sub(a: Array('T), s: Any) -> Array('T) = ( data: for x in a.data => x - s, shape: a.shape )
+
+# 标量减数组。
 # ====================
-# s: Float -- 标量被除数
-# a: Array(Float) -- 数组除数
-# return: Array(Float) -- 结果数组
-div(s: Float, a: Array(Float)) -> Array(Float) = nd_div(full(a.shape, s), a)
+# 'T -- 元素类型。
+# s: Any -- 标量被减数
+# a: Array('T) -- 数组减数
+# return: Array('T) -- 结果数组
+sub(s: Any, a: Array('T)) -> Array('T) = ( data: for x in a.data => s - x, shape: a.shape )
+
+# 两个数组逐元素相乘，支持从右向左对齐的广播；形状不能广播时报错。
+# ====================
+# 'T -- 元素类型。
+# a: Array('T) -- 左数组
+# b: Array('T) -- 右数组
+# return: Array('T) -- 乘积数组
+mul(a: Array('T), b: Array('T)) -> Array('T) =
+  out_shape = bcast_shape(a.shape, b.shape)
+  out_str = strides(out_shape)
+  a_str = strides(a.shape)
+  b_str = strides(b.shape)
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => a.data[bcast_offset(i, a.shape, out_shape, out_str, a_str)] * b.data[bcast_offset(i, b.shape, out_shape, out_str, b_str)],
+    shape: out_shape )
+
+# 数组乘标量。
+# ====================
+# 'T -- 元素类型。
+# a: Array('T) -- 数组
+# s: Any -- 标量
+# return: Array('T) -- 结果数组
+mul(a: Array('T), s: Any) -> Array('T) = ( data: for x in a.data => x * s, shape: a.shape )
+
+# 标量乘数组。
+# ====================
+# 'T -- 元素类型。
+# s: Any -- 标量
+# a: Array('T) -- 数组
+# return: Array('T) -- 结果数组
+mul(s: Any, a: Array('T)) -> Array('T) = ( data: for x in a.data => s * x, shape: a.shape )
+
+# 两个数组逐元素相除，支持从右向左对齐的广播。
+# ====================
+# 'T -- 元素类型。
+# a: Array('T) -- 被除数组
+# b: Array('T) -- 除数数组
+# return: Array('T) -- 相除结果
+div(a: Array('T), b: Array('T)) -> Array('T) =
+  out_shape = bcast_shape(a.shape, b.shape)
+  out_str = strides(out_shape)
+  a_str = strides(a.shape)
+  b_str = strides(b.shape)
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => a.data[bcast_offset(i, a.shape, out_shape, out_str, a_str)] / b.data[bcast_offset(i, b.shape, out_shape, out_str, b_str)],
+    shape: out_shape )
+
+# 数组除以标量。
+# ====================
+# 'T -- 元素类型。
+# a: Array('T) -- 数组
+# s: Any -- 标量除数
+# return: Array('T) -- 结果数组
+div(a: Array('T), s: Any) -> Array('T) = ( data: for x in a.data => x / s, shape: a.shape )
+
+# 标量除以数组。
+# ====================
+# 'T -- 元素类型。
+# s: Any -- 标量被除数
+# a: Array('T) -- 数组除数
+# return: Array('T) -- 结果数组
+div(s: Any, a: Array('T)) -> Array('T) = ( data: for x in a.data => s / x, shape: a.shape )
 
 # 逐元素取相反数。
 # ====================
-# a: Array(Float) -- 输入数组
-# return: Array(Float) -- 结果数组
-neg(a: Array(Float)) -> Array(Float) = nd_neg(a)
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
+# return: Array('T) -- 结果数组
+neg(a: Array('T)) -> Array('T) = ( data: for x in a.data => -x, shape: a.shape )
+
 # 逐元素取绝对值。
 # ====================
-# a: Array(Float) -- 输入数组
-# return: Array(Float) -- 结果数组
-abs(a: Array(Float)) -> Array(Float) = nd_abs(a)
-# 逐元素求平方根；负数按 IEEE 754 产生 nan。
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
+# return: Array('T) -- 结果数组
+abs(a: Array('T)) -> Array('T) = ( data: for x in a.data => if x < 0 then -x else x, shape: a.shape )
+
+# 逐元素求平方根。
 # ====================
 # a: Array(Float) -- 输入数组
 # return: Array(Float) -- 结果数组
-sqrt(a: Array(Float)) -> Array(Float) = nd_sqrt(a)
+sqrt(a: Array(Float)) -> Array(Float) = ( data: for x in a.data => math.sqrt(x), shape: a.shape )
+
 # 逐元素求自然指数。
 # ====================
 # a: Array(Float) -- 输入数组
 # return: Array(Float) -- 结果数组
-exp(a: Array(Float)) -> Array(Float) = nd_exp(a)
-# 逐元素求自然对数；非正数按 IEEE 754 产生 -inf 或 nan。
+exp(a: Array(Float)) -> Array(Float) = ( data: for x in a.data => math.exp(x), shape: a.shape )
+
+# 逐元素求自然对数。
 # ====================
 # a: Array(Float) -- 输入数组
 # return: Array(Float) -- 结果数组
-log(a: Array(Float)) -> Array(Float) = nd_log(a)
+log(a: Array(Float)) -> Array(Float) = ( data: for x in a.data => math.log(x), shape: a.shape )
 
 # ---- 归约 ----
 
 # 对全部元素求和，返回标量。
 # ====================
-# a: Array(Float) -- 输入数组
-# return: Float -- 元素总和
-sum(a: Array(Float)) -> Float = nd_sum(a)
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
+# return: 'T -- 元素总和；空数组报错
+sum(a: Array('T)) -> 'T = axis_sum(a.data, 0, 1, length(a.data))
+
 # 对全部元素求算术平均，返回标量。
 # ====================
-# a: Array(Float) -- 输入数组
-# return: Float -- 平均值
-mean(a: Array(Float)) -> Float = nd_mean(a)
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
+# return: Float -- 平均值；空数组报错
+mean(a: Array('T)) -> Float =
+  n = length(a.data)
+  assert(n > 0, "ndarray: cannot reduce an empty array")
+  Float(axis_sum(a.data, 0, 1, n)) / Float(n)
+
 # 返回全部元素的最大值。
 # ====================
-# a: Array(Float) -- 输入数组
-# return: Float -- 最大值；并列时返回该值
-max(a: Array(Float)) -> Float = nd_max(a)
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
+# return: 'T -- 最大值；空数组报错
+max(a: Array('T)) -> 'T = axis_max(a.data, 0, 1, length(a.data))
+
 # 返回全部元素的最小值。
 # ====================
-# a: Array(Float) -- 输入数组
-# return: Float -- 最小值；并列时返回该值
-min(a: Array(Float)) -> Float = nd_min(a)
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
+# return: 'T -- 最小值；空数组报错
+min(a: Array('T)) -> 'T = axis_min(a.data, 0, 1, length(a.data))
+
 # 返回扁平数据中最大值的下标；并列时取最靠前的下标。
 # ====================
-# a: Array(Float) -- 输入数组
-# return: Int -- 最大值下标
-argmax(a: Array(Float)) -> Int = nd_argmax(a)
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
+# return: Int -- 最大值下标；空数组报错
+argmax(a: Array('T)) -> Int = axis_argmax(a.data, 0, 1, length(a.data))
+
 # 返回扁平数据中最小值的下标；并列时取最靠前的下标。
 # ====================
-# a: Array(Float) -- 输入数组
-# return: Int -- 最小值下标
-argmin(a: Array(Float)) -> Int = nd_argmin(a)
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
+# return: Int -- 最小值下标；空数组报错
+argmin(a: Array('T)) -> Int = axis_argmin(a.data, 0, 1, length(a.data))
 
 # 沿指定轴求和，结果的秩比输入少一维。
 # ====================
-# a: Array(Float) -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array(Float) -- 归约后的数组；轴越界或空轴归约会报错
-sum_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_sum_axis(a, axis)
+# return: Array('T) -- 归约后的数组；轴越界或空轴归约会报错
+sum_axis(a: Array('T), axis: Int) -> Array('T) =
+  ax = norm_axis(axis, length(a.shape))
+  out_shape = axis_out_shape(a.shape, ax)
+  out_str = strides(out_shape)
+  in_str = strides(a.shape)
+  count = a.shape[ax]
+  stride = in_str[ax]
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => axis_sum(a.data, axis_base(i, out_shape, out_str, a.shape, in_str, ax), stride, count),
+    shape: out_shape )
+
 # 沿指定轴求平均，结果的秩比输入少一维。
 # ====================
-# a: Array(Float) -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # axis: Int -- 轴下标，可为负
 # return: Array(Float) -- 归约后的数组；轴越界或空轴归约会报错
-mean_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_mean_axis(a, axis)
+mean_axis(a: Array('T), axis: Int) -> Array(Float) =
+  ax = norm_axis(axis, length(a.shape))
+  out_shape = axis_out_shape(a.shape, ax)
+  out_str = strides(out_shape)
+  in_str = strides(a.shape)
+  count = a.shape[ax]
+  stride = in_str[ax]
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => Float(axis_sum(a.data, axis_base(i, out_shape, out_str, a.shape, in_str, ax), stride, count)) / Float(count),
+    shape: out_shape )
+
 # 沿指定轴求最大值，结果的秩比输入少一维。
 # ====================
-# a: Array(Float) -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array(Float) -- 归约后的数组；轴越界或空轴归约会报错
-max_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_max_axis(a, axis)
+# return: Array('T) -- 归约后的数组；轴越界或空轴归约会报错
+max_axis(a: Array('T), axis: Int) -> Array('T) =
+  ax = norm_axis(axis, length(a.shape))
+  out_shape = axis_out_shape(a.shape, ax)
+  out_str = strides(out_shape)
+  in_str = strides(a.shape)
+  count = a.shape[ax]
+  stride = in_str[ax]
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => axis_max(a.data, axis_base(i, out_shape, out_str, a.shape, in_str, ax), stride, count),
+    shape: out_shape )
+
 # 沿指定轴求最小值，结果的秩比输入少一维。
 # ====================
-# a: Array(Float) -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array(Float) -- 归约后的数组；轴越界或空轴归约会报错
-min_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_min_axis(a, axis)
-# 沿指定轴求最大值下标，结果的秩比输入少一维；下标以 Float 存放，并列时取最靠前的下标。
+# return: Array('T) -- 归约后的数组；轴越界或空轴归约会报错
+min_axis(a: Array('T), axis: Int) -> Array('T) =
+  ax = norm_axis(axis, length(a.shape))
+  out_shape = axis_out_shape(a.shape, ax)
+  out_str = strides(out_shape)
+  in_str = strides(a.shape)
+  count = a.shape[ax]
+  stride = in_str[ax]
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => axis_min(a.data, axis_base(i, out_shape, out_str, a.shape, in_str, ax), stride, count),
+    shape: out_shape )
+
+# 沿指定轴求最大值下标，结果的秩比输入少一维；并列时取最靠前的下标。
 # ====================
-# a: Array(Float) -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array(Float) -- 下标结果数组；轴越界或空轴归约会报错
-argmax_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_argmax_axis(a, axis)
-# 沿指定轴求最小值下标，结果的秩比输入少一维；下标以 Float 存放，并列时取最靠前的下标。
+# return: Array(Int) -- 下标结果数组；轴越界或空轴归约会报错
+argmax_axis(a: Array('T), axis: Int) -> Array(Int) =
+  ax = norm_axis(axis, length(a.shape))
+  out_shape = axis_out_shape(a.shape, ax)
+  out_str = strides(out_shape)
+  in_str = strides(a.shape)
+  count = a.shape[ax]
+  stride = in_str[ax]
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => axis_argmax(a.data, axis_base(i, out_shape, out_str, a.shape, in_str, ax), stride, count),
+    shape: out_shape )
+
+# 沿指定轴求最小值下标，结果的秩比输入少一维；并列时取最靠前的下标。
 # ====================
-# a: Array(Float) -- 输入数组
+# 'T -- 元素类型。
+# a: Array('T) -- 输入数组
 # axis: Int -- 轴下标，可为负
-# return: Array(Float) -- 下标结果数组；轴越界或空轴归约会报错
-argmin_axis(a: Array(Float), axis: Int) -> Array(Float) = nd_argmin_axis(a, axis)
+# return: Array(Int) -- 下标结果数组；轴越界或空轴归约会报错
+argmin_axis(a: Array('T), axis: Int) -> Array(Int) =
+  ax = norm_axis(axis, length(a.shape))
+  out_shape = axis_out_shape(a.shape, ax)
+  out_str = strides(out_shape)
+  in_str = strides(a.shape)
+  count = a.shape[ax]
+  stride = in_str[ax]
+  n = prod(out_shape)
+  ( data: for i in [0..n - 1] => axis_argmin(a.data, axis_base(i, out_shape, out_str, a.shape, in_str, ax), stride, count),
+    shape: out_shape )
 
 # ---- 线性代数 ----
 
 # 二维矩阵乘法。
 # ====================
-# a: Array(Float) -- 左矩阵，形状 [m, k]
-# b: Array(Float) -- 右矩阵，形状 [k, n]
-# return: Array(Float) -- 形状 [m, n] 的结果矩阵；输入必须都是二维且内维一致
-matmul(a: Array(Float), b: Array(Float)) -> Array(Float) = nd_matmul(a, b)
+# 'T -- 元素类型。
+# a: Array('T) -- 左矩阵，形状 [m, k]
+# b: Array('T) -- 右矩阵，形状 [k, n]
+# return: Array('T) -- 形状 [m, n] 的结果矩阵；输入必须都是二维且内维一致
+matmul(a: Array('T), b: Array('T)) -> Array('T) =
+  assert(length(a.shape) == 2 && length(b.shape) == 2, "ndarray: matmul expects two 2-D arrays")
+  assert(a.shape[1] == b.shape[0], "ndarray: matmul inner dimensions differ")
+  m = a.shape[0]
+  k = a.shape[1]
+  n = b.shape[1]
+  ( data: for i in [0..m * n - 1] => matmul_cell(a, b, k, n, i), shape: [m, n] )
+
 # 两个一维向量的点积。
 # ====================
-# a: Array(Float) -- 一维向量
-# b: Array(Float) -- 一维向量，长度必须相同
-# return: Float -- 点积结果
-dot(a: Array(Float), b: Array(Float)) -> Float = nd_dot(a, b)
+# 'T -- 元素类型。
+# a: Array('T) -- 一维向量
+# b: Array('T) -- 一维向量，长度必须相同
+# return: 'T -- 点积结果；空向量报错
+dot(a: Array('T), b: Array('T)) -> 'T =
+  assert(length(a.shape) == 1 && length(b.shape) == 1, "ndarray: dot expects two 1-D arrays")
+  assert(a.shape[0] == b.shape[0], "ndarray: dot vectors have different lengths")
+  assert(length(a.data) > 0, "ndarray: dot of empty vectors")
+  dot_rec(a.data, b.data, length(a.data), 1, a.data[0] * b.data[0])
 
 # ---- 打印 ----
 
-# 一行: "1.0  2.0  3.0"
 row_str(vals: List('T)) -> Str = join(for x in vals => Str(x), "  ")
 
 # 把数组格式化成可读字符串：一维写 `[v0  v1 ...]`，二维按行输出并用换行连接；其他维返回记录的默认字符串表示。

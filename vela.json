@@ -1,9 +1,11 @@
 {
   "name": "github.com/mrxie1109/vela-ndarray",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "entry": "src/ndarray.vela",
   "description": "float64 ndarrays: broadcasting, reductions, matmul",
   "native": {
-    "sources": ["c/ndarray.c"]
+    "sources": [
+      "c/ndarray.c"
+    ]
   }
 }

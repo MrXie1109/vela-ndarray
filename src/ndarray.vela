@@ -17,7 +17,7 @@
 #
 # 和 NumPy 有意不同的:
 #   - 没有视图: 切片、转置都复制, 因为值不可变, 共享缓冲没有收益
-#   - 没有 dtype 系统, 只有 float64
+#   - 类型层是泛型 Array('T); 数值内核目前只支持 float64
 #   - 形状不合法时是诊断 (Vela 的 assert), 不是 Python 的异常
 
 # 泛型数组：data 是行优先的扁平数据，shape 是每一维的长度；'T 是元素类型；shape 为空表示标量。
@@ -155,12 +155,12 @@ transpose(a: Array(Float)) -> Array(Float) = nd_transpose(a)
 
 # 沿指定轴复制切片 [start, stop)。
 # ====================
-# a: Array -- 输入数组
+# a: Array(Float) -- 输入数组
 # axis: Int -- 轴下标，可为负（-1 为最后一维）
 # start: Int -- 起始下标（包含）
 # stop: Int -- 结束下标（不包含）
-# return: Array -- 切片后的新数组；轴越界、范围越界或空轴切片会报错
-slice(a: Array, axis: Int, start: Int, stop: Int) -> Array =
+# return: Array(Float) -- 切片后的新数组；轴越界、范围越界或空轴切片会报错
+slice(a: Array(Float), axis: Int, start: Int, stop: Int) -> Array(Float) =
   nd_slice(a, axis, start, stop)
 
 # 按多维下标取出一个元素。
